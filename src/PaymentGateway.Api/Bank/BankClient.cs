@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -6,7 +7,13 @@ namespace PaymentGateway.Api.Bank;
 
 public interface IBankClient
 {
-    /// <exception cref="BankUnavailableException">The bank could not be reached or returned an error.</exception>
+    /// <summary>
+    /// Anything other than an authorization is a decline, including error statuses such as 400 or 500, except a 503
+    /// (the bank is unavailable) or no usable answer at all, which throw.
+    /// </summary>
+    /// <exception cref="BankUnavailableException">
+    /// The bank returned 503, could not be reached, timed out, or sent a reply that could not be read.
+    /// </exception>
     Task<BankPaymentResponse> ProcessPaymentAsync(BankPaymentRequest request, CancellationToken cancellationToken);
 }
 
@@ -24,13 +31,18 @@ public record BankPaymentRequest(
 
 public record BankPaymentResponse(
     [property: JsonPropertyName("authorized")] bool Authorized,
-    [property: JsonPropertyName("authorization_code")] string? AuthorizationCode);
+    [property: JsonPropertyName("authorization_code")] string? AuthorizationCode)
+{
+    /// <summary>The HTTP status the bank answered with: 200, or the error status of a decline (e.g. 400, 500).</summary>
+    [JsonIgnore]
+    public int BankStatusCode { get; init; } = StatusCodes.Status200OK;
+}
 
 public class BankUnavailableException : Exception
 {
     /// <summary>
     /// True when the request may have reached the bank and been processed (timeout, dropped connection, unreadable
-    /// reply), so the payment needs reconciling. False when the bank answered with an error and nothing was charged.
+    /// reply), so the payment needs reconciling. False when the bank answered 503 Service Unavailable.
     /// </summary>
     public bool OutcomeUnknown { get; }
 
@@ -55,10 +67,17 @@ public class BankClient : IBankClient
     {
         using var response = await SendAsync(request, cancellationToken);
 
+        if (response.StatusCode == HttpStatusCode.ServiceUnavailable)
+        {
+            _logger.LogWarning("Acquiring bank returned 503 Service Unavailable");
+            throw new BankUnavailableException("The acquiring bank returned 503.", outcomeUnknown: false);
+        }
+
         if (!response.IsSuccessStatusCode)
         {
-            _logger.LogWarning("Acquiring bank returned {StatusCode}", (int)response.StatusCode);
-            throw new BankUnavailableException($"The acquiring bank returned {(int)response.StatusCode}.", outcomeUnknown: false);
+            // The bank answered, and did not authorize: a decline.
+            _logger.LogWarning("Acquiring bank returned {StatusCode}; treating the payment as declined", (int)response.StatusCode);
+            return new BankPaymentResponse(Authorized: false, AuthorizationCode: null) { BankStatusCode = (int)response.StatusCode };
         }
 
         try

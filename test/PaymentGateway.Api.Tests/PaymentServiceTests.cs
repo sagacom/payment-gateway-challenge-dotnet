@@ -94,13 +94,28 @@ public class PaymentServiceTests
     }
 
 
+    [Theory]
+    [InlineData(true)]  // timeout, dropped connection, unreadable reply
+    [InlineData(false)] // the bank returned an error status
+    public async Task BankFailure_StoresPaymentWithUnknownStatusUnderTheReferenceSent(bool outcomeUnknown)
+    {
+        var outcome = await Service(_ => throw new BankUnavailableException("failed", outcomeUnknown))
+            .ProcessAsync(Request(), null, CancellationToken.None);
+
+        var payment = Assert.IsType<PaymentOutcome.BankUnavailable>(outcome).Payment;
+        Assert.Equal(
+            new Payment(payment.Id, PaymentStatus.Unknown, "8877", 4, 2027, "GBP", 1050, AuthorizationCode: null),
+            Assert.Single(_repository.Added));
+        Assert.Equal(payment.Id.ToString(), Assert.Single(_bankRequests).Reference);
+    }
+
     [Fact]
     public async Task UnknownOutcome_LogsErrorWithReferenceForReconciliation()
     {
         var outcome = await Service(_ => throw new BankUnavailableException("timeout", outcomeUnknown: true))
             .ProcessAsync(Request(), null, CancellationToken.None);
 
-        var reference = Assert.IsType<PaymentOutcome.BankUnavailable>(outcome).Reference;
+        var reference = Assert.IsType<PaymentOutcome.BankUnavailable>(outcome).Payment.Id;
         var log = Assert.Single(_logger.Collector.GetSnapshot());
         Assert.Equal(LogLevel.Error, log.Level);
         Assert.Contains(reference.ToString(), log.Message);
@@ -113,7 +128,7 @@ public class PaymentServiceTests
         var outcome = await Service(_ => throw new BankUnavailableException("503", outcomeUnknown: false))
             .ProcessAsync(Request(), null, CancellationToken.None);
 
-        var reference = Assert.IsType<PaymentOutcome.BankUnavailable>(outcome).Reference;
+        var reference = Assert.IsType<PaymentOutcome.BankUnavailable>(outcome).Payment.Id;
         var log = Assert.Single(_logger.Collector.GetSnapshot());
         Assert.Equal(LogLevel.Warning, log.Level);
         Assert.Contains(reference.ToString(), log.Message);
@@ -173,7 +188,7 @@ public class PaymentServiceTests
 
         Assert.IsType<PaymentOutcome.IdempotencyKeyAlreadyUsed>(retry);
         Assert.Single(_bankRequests);
-        Assert.Empty(_repository.Added);
+        Assert.Equal(PaymentStatus.Unknown, Assert.Single(_repository.Added).Status);
     }
 
 

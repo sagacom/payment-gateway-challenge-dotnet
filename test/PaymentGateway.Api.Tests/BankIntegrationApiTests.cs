@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Time.Testing;
 
+using PaymentGateway.Api.Models;
 using PaymentGateway.Api.Models.Responses;
 
 namespace PaymentGateway.Api.Tests;
@@ -122,13 +123,17 @@ public class BankIntegrationApiTests : IClassFixture<WebApplicationFactory<Progr
         Assert.Equal(1, bankCalls);
     }
 
-    public static TheoryData<string, Func<HttpResponseMessage>> BankFailures => new()
+    /// <summary>
+    /// Each failure, and what the client gets: a 503 or no answer is Unknown (502); any other error status is Declined,
+    /// with the bank's status forwarded.
+    /// </summary>
+    public static TheoryData<string, Func<HttpResponseMessage>, HttpStatusCode, PaymentStatus> BankFailures => new()
     {
-        { "503", () => StubBankHandler.Json(HttpStatusCode.ServiceUnavailable, "{}") },
-        { "429", () => StubBankHandler.Json(HttpStatusCode.TooManyRequests, "{}") },
-        { "500", () => StubBankHandler.Json(HttpStatusCode.InternalServerError, "{}") },
-        { "connection refused", () => throw new HttpRequestException(HttpRequestError.ConnectionError, "refused") },
-        { "connection dropped", () => throw new HttpRequestException(HttpRequestError.ResponseEnded, "dropped") },
+        { "503", () => StubBankHandler.Json(HttpStatusCode.ServiceUnavailable, "{}"), HttpStatusCode.BadGateway, PaymentStatus.Unknown },
+        { "429", () => StubBankHandler.Json(HttpStatusCode.TooManyRequests, "{}"), HttpStatusCode.TooManyRequests, PaymentStatus.Declined },
+        { "500", () => StubBankHandler.Json(HttpStatusCode.InternalServerError, "{}"), HttpStatusCode.InternalServerError, PaymentStatus.Declined },
+        { "connection refused", () => throw new HttpRequestException(HttpRequestError.ConnectionError, "refused"), HttpStatusCode.BadGateway, PaymentStatus.Unknown },
+        { "connection dropped", () => throw new HttpRequestException(HttpRequestError.ResponseEnded, "dropped"), HttpStatusCode.BadGateway, PaymentStatus.Unknown },
     };
 
     /// <summary>
@@ -137,15 +142,35 @@ public class BankIntegrationApiTests : IClassFixture<WebApplicationFactory<Progr
     /// </summary>
     [Theory]
     [MemberData(nameof(BankFailures))]
-    public async Task BankFailure_IsNotRetried(string failure, Func<HttpResponseMessage> respond)
+    public async Task BankFailure_IsNotRetried(
+        string failure, Func<HttpResponseMessage> respond, HttpStatusCode expectedHttpStatus, PaymentStatus expectedStatus)
     {
         _ = failure; // names the case in the test output
         var bank = new StubBankHandler(_ => respond());
 
         var response = await CreateClient(bank).PostAsJsonAsync("/api/payments", Payment("2222405343248877"));
 
-        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal(expectedHttpStatus, response.StatusCode);
+        Assert.Equal(expectedStatus, (await response.Content.ReadFromJsonAsync<PostPaymentResponse>(JsonOptions))!.Status);
         Assert.Equal(1, bank.Calls);
+    }
+
+    [Fact]
+    public async Task DeclineWithBankErrorStatus_ForwardsTheStatus_AndTheDeclinedPaymentCanBeRetrieved()
+    {
+        var bank = new StubBankHandler(_ => StubBankHandler.Json(HttpStatusCode.BadRequest, """{"error_message":"Not all required properties were sent in the request"}"""));
+        var client = CreateClient(bank);
+
+        var response = await client.PostAsJsonAsync("/api/payments", Payment("2222405343248877"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var declined = (await response.Content.ReadFromJsonAsync<PostPaymentResponse>(JsonOptions))!;
+        Assert.Equal(PaymentStatus.Declined, declined.Status);
+        Assert.Equal(
+            new PaymentError(ErrorCodes.BankError, null, "The bank answered 400 and did not authorize the payment."),
+            Assert.Single(declined.Errors));
+        var fetched = await client.GetAsync($"/api/payments/{declined.Id}");
+        Assert.Equal(HttpStatusCode.OK, fetched.StatusCode);
     }
 
     [Fact]

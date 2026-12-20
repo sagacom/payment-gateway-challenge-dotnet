@@ -3,7 +3,7 @@
 /// <summary>
 /// Payment request submitted by a merchant.
 /// Every property is nullable so that "required" is enforced by <see cref="Validation.PaymentRequestValidator"/>
-/// and reported as a Rejected payment, instead of by model binding.
+/// and reported with the same 400 errors response, instead of by model binding.
 /// Card number and CVV are strings so leading zeros are preserved.
 /// </summary>
 public class PostPaymentRequest

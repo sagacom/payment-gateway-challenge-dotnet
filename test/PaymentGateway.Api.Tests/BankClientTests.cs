@@ -60,17 +60,27 @@ public class BankClientTests
         Assert.Equal(new BankPaymentResponse(authorized, authorizationCode), response);
     }
 
+    [Fact]
+    public async Task ServiceUnavailable_ThrowsBankUnavailable()
+    {
+        var (client, _) = CreateClient(_ => StubBankHandler.Json(HttpStatusCode.ServiceUnavailable, "{}"));
+
+        var ex = await Assert.ThrowsAsync<BankUnavailableException>(() => client.ProcessPaymentAsync(Request, CancellationToken.None));
+        Assert.False(ex.OutcomeUnknown); // the bank answered: it is unavailable
+    }
+
     [Theory]
-    [InlineData(HttpStatusCode.ServiceUnavailable)]
     [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
     [InlineData(HttpStatusCode.InternalServerError)]
-    public async Task ErrorStatus_ThrowsBankUnavailable(HttpStatusCode status)
+    [InlineData(HttpStatusCode.GatewayTimeout)]
+    public async Task OtherErrorStatus_IsADeclineCarryingTheBanksStatus(HttpStatusCode status)
     {
         var (client, _) = CreateClient(_ => StubBankHandler.Json(status, "{}"));
 
-        var ex = await Assert.ThrowsAsync<BankUnavailableException>(() => client.ProcessPaymentAsync(Request, CancellationToken.None));
-        Assert.Contains(((int)status).ToString(), ex.Message);
-        Assert.False(ex.OutcomeUnknown); // the bank answered with an error: nothing was charged
+        var response = await client.ProcessPaymentAsync(Request, CancellationToken.None);
+
+        Assert.Equal(new BankPaymentResponse(Authorized: false, AuthorizationCode: null) { BankStatusCode = (int)status }, response);
     }
 
     [Theory]

@@ -124,7 +124,7 @@ public class PaymentsControllerTests : IClassFixture<WebApplicationFactory<Progr
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var rejected = await ReadAsync<PostPaymentResponse>(response);
-        Assert.Equal(PaymentStatus.Rejected, rejected.Status);
+        Assert.Null(rejected.Status);
         Assert.Null(rejected.Id);
         Assert.Equal(
             new[] { "cardNumber", "expiryMonth", "currency", "cvv" },
@@ -162,7 +162,7 @@ public class PaymentsControllerTests : IClassFixture<WebApplicationFactory<Progr
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var rejected = await ReadAsync<PostPaymentResponse>(response);
-        Assert.Equal(PaymentStatus.Rejected, rejected.Status);
+        Assert.Null(rejected.Status);
         Assert.NotEmpty(rejected.Errors);
         Assert.All(rejected.Errors, e =>
         {
@@ -194,21 +194,21 @@ public class PaymentsControllerTests : IClassFixture<WebApplicationFactory<Progr
     }
 
     [Fact]
-    public async Task Post_BankUnavailable_Returns502WithReference()
+    public async Task Post_BankUnavailable_Returns502WithAPaymentOfUnknownStatus()
     {
         var response = await PostAsync(ValidRequest("2222405343248870"));
 
         Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
         var failed = await ReadAsync<PostPaymentResponse>(response);
-        Assert.Null(failed.Id);
-        Assert.Null(failed.Status); // neither Authorized, Declined nor Rejected
+        Assert.Equal(PaymentStatus.Unknown, failed.Status);
         Assert.Equal(
-            new PaymentError(ErrorCodes.BankUnavailable, null, "The bank did not confirm the payment, and it may still have been charged. Check its status using the reference before trying again."),
+            new PaymentError(ErrorCodes.BankUnavailable, null, "The bank did not confirm the payment, and it may still have been charged. Check its status with the bank using the payment id before trying again."),
             Assert.Single(failed.Errors));
-        // The reference sent to the bank is returned for reconciliation, but nothing is stored under it.
-        var sent = Assert.Single(_bank.Requests);
-        Assert.Equal(sent.Reference, failed.Reference.ToString());
-        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync($"/api/payments/{sent.Reference}")).StatusCode);
+        // The payment id is the reference sent to the bank, and the payment can be retrieved for reconciliation.
+        Assert.Equal(Assert.Single(_bank.Requests).Reference, failed.Id.ToString());
+        var fetched = await ReadAsync<GetPaymentResponse>(await _client.GetAsync($"/api/payments/{failed.Id}"));
+        Assert.Equal(PaymentStatus.Unknown, fetched.Status);
+        Assert.Equal(8870, fetched.CardNumberLastFour);
     }
 
     [Fact]
@@ -268,7 +268,6 @@ public class PaymentsControllerTests : IClassFixture<WebApplicationFactory<Progr
             new PaymentError(ErrorCodes.IdempotencyKeyAlreadyUsed, "Idempotency-Key", "This Idempotency-Key was already used."),
             Assert.Single(refused.Errors));
         Assert.Null(refused.Id);
-        Assert.Null(refused.Reference);
         Assert.Single(_bank.Requests);
     }
 
@@ -308,20 +307,20 @@ public class PaymentsControllerTests : IClassFixture<WebApplicationFactory<Progr
     // ---- One response shape --------------------------------------------------------------------
 
     [Fact]
-    public async Task Post_Success_HasEmptyErrorsAndOmitsReference()
+    public async Task Post_Success_HasEmptyErrorsAndNoNulls()
     {
         var body = await (await PostAsync(ValidRequest())).Content.ReadAsStringAsync();
 
         Assert.Contains("\"errors\":[]", body);
-        Assert.DoesNotContain("reference", body);
+        Assert.DoesNotContain("null", body);
     }
 
     [Fact]
-    public async Task Post_Rejected_OmitsPaymentFieldsInsteadOfSendingNulls()
+    public async Task Post_InvalidRequest_OmitsPaymentFieldsInsteadOfSendingNulls()
     {
         var body = await (await PostAsync(new { cardNumber = "123" })).Content.ReadAsStringAsync();
 
-        Assert.Contains("\"status\":\"Rejected\"", body);
+        Assert.DoesNotContain("\"status\"", body);
         Assert.DoesNotContain("null", body);
         Assert.DoesNotContain("\"id\"", body);
     }

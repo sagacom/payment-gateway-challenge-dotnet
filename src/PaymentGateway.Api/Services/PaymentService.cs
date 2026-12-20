@@ -8,10 +8,17 @@ namespace PaymentGateway.Api.Services;
 
 public abstract record PaymentOutcome
 {
-    public sealed record Processed(Payment Payment) : PaymentOutcome;
+    /// <summary>
+    /// The bank authorized or declined the payment. <paramref name="BankStatusCode"/> is the HTTP status it answered
+    /// with: 200, or the error status of a decline (e.g. 400, 500), which is forwarded to the client.
+    /// </summary>
+    public sealed record Processed(Payment Payment, int BankStatusCode = StatusCodes.Status200OK) : PaymentOutcome;
 
-    /// <summary>The bank failed or timed out. <paramref name="Reference"/> was sent to it, for reconciliation.</summary>
-    public sealed record BankUnavailable(Guid Reference) : PaymentOutcome;
+    /// <summary>
+    /// The bank failed or timed out. <paramref name="Payment"/> was stored with status Unknown; its id is the
+    /// reference sent to the bank, for reconciliation.
+    /// </summary>
+    public sealed record BankUnavailable(Payment Payment) : PaymentOutcome;
 
     /// <summary>The Idempotency-Key was already used; the bank was not called.</summary>
     public sealed record IdempotencyKeyAlreadyUsed : PaymentOutcome;
@@ -52,9 +59,9 @@ public class PaymentService
 
         try
         {
-            var payment = await SendToBankAsync(paymentId, request, cancellationToken);
+            var (payment, bankStatusCode) = await SendToBankAsync(paymentId, request, cancellationToken);
             _repository.Add(payment);
-            return new PaymentOutcome.Processed(payment);
+            return new PaymentOutcome.Processed(payment, bankStatusCode);
         }
         catch (BankUnavailableException ex)
         {
@@ -65,13 +72,16 @@ public class PaymentService
             }
             else
             {
-                _logger.LogWarning(ex, "Bank refused payment reference {PaymentReference}; nothing was charged", paymentId);
+                _logger.LogWarning(ex, "Bank returned an error for payment reference {PaymentReference}; probably nothing was charged", paymentId);
             }
-            return new PaymentOutcome.BankUnavailable(paymentId);
+            // Stored anyway, so the payment can be looked up and reconciled.
+            var unknown = NewPayment(paymentId, request, PaymentStatus.Unknown, authorizationCode: null);
+            _repository.Add(unknown);
+            return new PaymentOutcome.BankUnavailable(unknown);
         }
     }
 
-    private async Task<Payment> SendToBankAsync(Guid paymentId, PostPaymentRequest request, CancellationToken cancellationToken)
+    private async Task<(Payment Payment, int BankStatusCode)> SendToBankAsync(Guid paymentId, PostPaymentRequest request, CancellationToken cancellationToken)
     {
         var bankRequest = new BankPaymentRequest(
             CardNumber: request.CardNumber!,
@@ -83,16 +93,21 @@ public class PaymentService
 
         var bankResponse = await _bankClient.ProcessPaymentAsync(bankRequest, cancellationToken);
 
-        return new Payment(
-            Id: paymentId,
-            Status: bankResponse.Authorized ? PaymentStatus.Authorized : PaymentStatus.Declined,
-            CardNumberLastFour: request.CardNumber![^4..],
-            ExpiryMonth: request.ExpiryMonth.Value,
-            ExpiryYear: request.ExpiryYear.Value,
-            Currency: request.Currency!,
-            Amount: request.Amount.Value,
-            AuthorizationCode: bankResponse.Authorized ? bankResponse.AuthorizationCode : null);
+        var payment = bankResponse.Authorized
+            ? NewPayment(paymentId, request, PaymentStatus.Authorized, bankResponse.AuthorizationCode)
+            : NewPayment(paymentId, request, PaymentStatus.Declined, authorizationCode: null);
+        return (payment, bankResponse.BankStatusCode);
     }
+
+    private static Payment NewPayment(Guid id, PostPaymentRequest request, PaymentStatus status, string? authorizationCode) => new(
+        Id: id,
+        Status: status,
+        CardNumberLastFour: request.CardNumber![^4..],
+        ExpiryMonth: request.ExpiryMonth!.Value,
+        ExpiryYear: request.ExpiryYear!.Value,
+        Currency: request.Currency!,
+        Amount: request.Amount!.Value,
+        AuthorizationCode: authorizationCode);
 
     public Payment? Get(Guid id) => _repository.Get(id);
 }

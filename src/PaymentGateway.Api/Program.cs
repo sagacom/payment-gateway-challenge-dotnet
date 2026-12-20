@@ -14,15 +14,15 @@ builder.Services.AddControllers()
     .AddJsonOptions(o =>
     {
         o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
-        // Fields that don't apply to an outcome (e.g. payment fields on a Rejected response) are left out.
+        // Fields that don't apply to an outcome (e.g. payment fields on a 400 response) are left out.
         o.JsonSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
     })
     .ConfigureApiBehaviorOptions(o =>
     {
-        // Malformed JSON (e.g. a decimal amount or a string where a number is expected) is also a Rejected payment,
+        // Malformed JSON (e.g. a decimal amount or a string where a number is expected) is also an invalid request,
         // in the same response shape.
         o.InvalidModelStateResponseFactory = context =>
-            new BadRequestObjectResult(PaymentMappings.Rejected(PaymentMappings.MalformedRequestErrors(context.ModelState)));
+            new BadRequestObjectResult(PaymentMappings.Invalid(PaymentMappings.MalformedRequestErrors(context.ModelState)));
     });
 
 builder.Services.AddEndpointsApiExplorer();

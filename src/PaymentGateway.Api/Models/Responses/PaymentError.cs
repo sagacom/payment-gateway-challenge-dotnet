@@ -8,7 +8,7 @@ public record PaymentError(string Code, string? Field, string Message);
 
 public static class ErrorCodes
 {
-    // Validation (400, status Rejected)
+    // Validation (400)
     public const string Required = "required";
     public const string InvalidLength = "invalid_length";
     public const string NotNumeric = "not_numeric";
@@ -19,7 +19,8 @@ public static class ErrorCodes
     public const string MalformedRequest = "malformed_request";
     public const string InvalidIdempotencyKey = "invalid_idempotency_key";
 
-    // Not validation errors: no payment was created and status is omitted
-    public const string IdempotencyKeyAlreadyUsed = "idempotency_key_already_used"; // 409
-    public const string BankUnavailable = "bank_unavailable";                     // 502
+    // Not validation errors
+    public const string IdempotencyKeyAlreadyUsed = "idempotency_key_already_used"; // 409, no payment created
+    public const string BankUnavailable = "bank_unavailable";                     // 502, payment Unknown
+    public const string BankError = "bank_error";                                 // the bank's error status, payment Declined
 }

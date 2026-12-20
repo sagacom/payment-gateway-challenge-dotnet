@@ -31,10 +31,11 @@ public static class PaymentMappings
         Amount = payment.Amount
     };
 
-    /// <summary>Invalid request: the bank was not called.</summary>
-    public static PostPaymentResponse Rejected(IEnumerable<PaymentError> errors) => new()
+    /// <summary>
+    /// Invalid request: the bank was not called and no payment was created, so there is no status, only the errors.
+    /// </summary>
+    public static PostPaymentResponse Invalid(IEnumerable<PaymentError> errors) => new()
     {
-        Status = PaymentStatus.Rejected,
         Errors = errors.ToList()
     };
 
@@ -58,9 +59,8 @@ public static class PaymentMappings
     }
 
     /// <summary>No payment was created, for a reason other than invalid input.</summary>
-    public static PostPaymentResponse Failed(PaymentError error, Guid? reference = null) => new()
+    public static PostPaymentResponse Failed(PaymentError error) => new()
     {
-        Errors = [error],
-        Reference = reference
+        Errors = [error]
     };
 }

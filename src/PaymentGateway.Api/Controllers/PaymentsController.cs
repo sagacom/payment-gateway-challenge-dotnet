@@ -30,10 +30,11 @@ public class PaymentsController : ControllerBase
     /// Optional. The bank is called at most once per key: any later request with the same key gets 409.
     /// </param>
     /// <param name="cancellationToken">Cancelled when the merchant disconnects.</param>
-    /// <response code="200">The bank authorized or declined the payment.</response>
-    /// <response code="400">The payment was rejected; the bank was not called.</response>
+    /// <response code="200">The bank authorized or declined the payment. If the bank answered a decline with an error
+    /// status (e.g. 400, 500), that status is returned instead, with the Declined payment and a bank_error.</response>
+    /// <response code="400">The request was invalid; the bank was not called and no payment was created.</response>
     /// <response code="409">The Idempotency-Key was already used; the bank was not called.</response>
-    /// <response code="502">The acquiring bank was unavailable; no payment was created.</response>
+    /// <response code="502">The acquiring bank did not confirm the payment; it is stored with status Unknown.</response>
     [HttpPost]
     [ProducesResponseType<PostPaymentResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<PostPaymentResponse>(StatusCodes.Status400BadRequest)]
@@ -55,21 +56,29 @@ public class PaymentsController : ControllerBase
         }
         if (errors.Count > 0)
         {
-            return BadRequest(PaymentMappings.Rejected(errors));
+            return BadRequest(PaymentMappings.Invalid(errors));
         }
 
         var outcome = await _paymentService.ProcessAsync(request, idempotencyKey, cancellationToken);
         switch (outcome)
         {
-            case PaymentOutcome.Processed processed:
+            case PaymentOutcome.Processed { BankStatusCode: < 300 } processed:
                 return Ok(processed.Payment.ToPostPaymentResponse());
 
+            case PaymentOutcome.Processed declinedWithError:
+                // The bank answered with an error status (e.g. 400, 500): the payment is Declined, and that status is
+                // forwarded so the client sees what the bank answered.
+                var declined = declinedWithError.Payment.ToPostPaymentResponse();
+                declined.Errors.Add(new PaymentError(ErrorCodes.BankError, null,
+                    $"The bank answered {declinedWithError.BankStatusCode} and did not authorize the payment."));
+                return StatusCode(declinedWithError.BankStatusCode, declined);
+
             case PaymentOutcome.BankUnavailable unavailable:
-                // The reference sent to the bank is returned, so a payment with an unknown outcome can be reconciled.
-                return StatusCode(StatusCodes.Status502BadGateway, PaymentMappings.Failed(
-                    new PaymentError(ErrorCodes.BankUnavailable, null,
-                        "The bank did not confirm the payment, and it may still have been charged. Check its status using the reference before trying again."),
-                    unavailable.Reference));
+                // The payment is stored with status Unknown; its id is the reference sent to the bank.
+                var response = unavailable.Payment.ToPostPaymentResponse();
+                response.Errors.Add(new PaymentError(ErrorCodes.BankUnavailable, null,
+                    "The bank did not confirm the payment, and it may still have been charged. Check its status with the bank using the payment id before trying again."));
+                return StatusCode(StatusCodes.Status502BadGateway, response);
 
             case PaymentOutcome.IdempotencyKeyAlreadyUsed:
                 return Conflict(PaymentMappings.Failed(new PaymentError(ErrorCodes.IdempotencyKeyAlreadyUsed,
